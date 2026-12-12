@@ -1,5 +1,5 @@
 'use strict';
-const CACHE = 'otlog-v5';
+const CACHE = 'otlog-v6';
 const CDN = [
   'https://www.gstatic.com/firebasejs/10.12.5/firebase-app-compat.js',
   'https://www.gstatic.com/firebasejs/10.12.5/firebase-auth-compat.js',

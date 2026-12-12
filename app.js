@@ -893,13 +893,31 @@ function historyList() {
     return `<div class="empty">لا توجد عمليات مطابقة.</div>`;
   }
 
+  const dayCounts = {};
+  list.forEach((s) => { dayCounts[s.date] = (dayCounts[s.date] || 0) + 1; });
+
+  const dayHead = (d) => `<div class="day-head">
+      <div class="day-info">
+        <span class="day-name">${weekdayOf(d)}</span>
+        <span class="day-date">${dateLabel(d)}</span>
+      </div>
+      <span class="pill pill-plain">${dayCounts[d]}</span>
+      <button class="btn btn-sm" data-act="print-day" data-date="${d}">طباعة اليوم</button>
+    </div>`;
+
   let out = '';
   let lastMonth = null;
+  let lastDay = null;
   list.forEach((s) => {
     const mk = monthKey(s.date);
     if (mk !== lastMonth) {
       out += `<div class="month-head">${monthLabel(mk)}</div>`;
       lastMonth = mk;
+      lastDay = null;
+    }
+    if (s.date !== lastDay) {
+      lastDay = s.date;
+      out += dayHead(s.date);
     }
     out += surgeryRow(s);
   });
@@ -1015,6 +1033,7 @@ function viewLibrary() {
     <div class="card">
       <p class="small" style="margin:0 0 12px" id="syncLine">${syncLabel()}</p>
       <p class="muted small" style="margin:0 0 12px">البيانات تُرفع تلقائيًا إلى حسابكما المشترك، وتظهر على أي جهاز بعد كتابة كود الدخول مرة واحدة.</p>
+      <button class="btn btn-block" style="margin-bottom:10px" data-act="open-code">تغيير كود الدخول</button>
       <button class="btn btn-block" data-act="sign-out">تسجيل الخروج من هذا الجهاز</button>
     </div>
 
@@ -1168,11 +1187,97 @@ function readItemEditor() {
 }
 
 /* ============================================================
+   CHANGE ACCESS CODE
+   ============================================================ */
+function openCodeSheet() {
+  sheet.mode = 'code';
+  openSheet(`
+    <div class="sheet-head">
+      <h3>تغيير كود الدخول</h3>
+      <button class="btn btn-sm" data-act="close-sheet">إغلاق</button>
+    </div>
+    <label class="field"><span>الكود الحالي</span>
+      <input id="codeOld" type="text" dir="ltr" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="الكود الحالي">
+    </label>
+    <label class="field"><span>الكود الجديد</span>
+      <input id="codeNew" type="text" dir="ltr" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="8 أحرف على الأقل">
+    </label>
+    <label class="field"><span>تأكيد الكود الجديد</span>
+      <input id="codeNew2" type="text" dir="ltr" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="أعد كتابته">
+    </label>
+    <p class="gate-err" id="codeErr" role="alert"></p>
+    <button class="btn btn-primary btn-lg btn-block" id="codeBtn" data-act="save-code">حفظ الكود الجديد</button>
+    <p class="muted small" style="margin:12px 0 0">الأجهزة التي عليها التطبيق بالفعل تبقى تعمل بدون تغيير. أي جهاز جديد سيحتاج الكود الجديد.</p>`);
+}
+
+function codeErr(msg) {
+  const el = document.getElementById('codeErr');
+  if (el) el.textContent = msg;
+  const btn = document.getElementById('codeBtn');
+  if (btn) { btn.disabled = false; btn.textContent = 'حفظ الكود الجديد'; }
+}
+
+async function saveNewCode() {
+  const get = (id) => {
+    const el = document.getElementById(id);
+    return el ? el.value.trim().toUpperCase().replace(/\s+/g, '') : '';
+  };
+  const oldCode = get('codeOld');
+  const n1 = get('codeNew');
+  const n2 = get('codeNew2');
+
+  if (!oldCode) return codeErr('اكتب الكود الحالي.');
+  if (n1.length < 8) return codeErr('الكود الجديد يجب أن يكون 8 أحرف أو أرقام على الأقل.');
+  if (!/^[A-Z0-9-]+$/.test(n1)) return codeErr('الكود الجديد: حروف إنجليزية وأرقام وشرطات فقط، بدون مسافات.');
+  if (n1 !== n2) return codeErr('الكود الجديد وتأكيده غير متطابقين.');
+  if (n1 === oldCode) return codeErr('الكود الجديد لا بد أن يختلف عن الحالي.');
+  if (!fbAuth || !fbAuth.currentUser) return codeErr('تعذّر الوصول للحساب. أعد تسجيل الدخول.');
+  if (navigator.onLine === false) return codeErr('تحتاج اتصالًا بالإنترنت لتغيير الكود.');
+
+  const btn = document.getElementById('codeBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'جارٍ التغيير…'; }
+  const errEl = document.getElementById('codeErr');
+  if (errEl) errEl.textContent = '';
+
+  const user = fbAuth.currentUser;
+  try {
+    const cred = firebase.auth.EmailAuthProvider.credential(SHARED_EMAIL, oldCode);
+    await user.reauthenticateWithCredential(cred);
+  } catch (e) {
+    const c = (e && e.code) || '';
+    if (/wrong-password|invalid-credential|invalid-login|user-not-found/.test(c)) return codeErr('الكود الحالي غير صحيح.');
+    if (/network-request-failed|unavailable/.test(c)) return codeErr('تعذّر الاتصال. تحقق من الشبكة وحاول مرة أخرى.');
+    if (/too-many-requests/.test(c)) return codeErr('محاولات كثيرة. انتظر دقيقة ثم حاول.');
+    return codeErr('تعذّر التحقق من الكود الحالي. حاول مرة أخرى.');
+  }
+
+  try {
+    await user.updatePassword(n1);
+  } catch (e) {
+    const c = (e && e.code) || '';
+    if (/requires-recent-login/.test(c)) return codeErr('انتهت صلاحية الجلسة. أغلق التطبيق وافتحه ثم حاول مرة أخرى.');
+    if (/weak-password/.test(c)) return codeErr('الكود الجديد ضعيف. استخدم 8 أحرف أو أرقام على الأقل.');
+    if (/network-request-failed|unavailable/.test(c)) return codeErr('تعذّر الحفظ. تحقق من الشبكة وحاول مرة أخرى.');
+    return codeErr('تعذّر تغيير الكود. حاول مرة أخرى.');
+  }
+
+  sheet.mode = 'code-done';
+  openSheet(`
+    <div class="sheet-head">
+      <h3>تم تغيير الكود</h3>
+      <button class="btn btn-sm" data-act="close-sheet">إغلاق</button>
+    </div>
+    <p class="small" style="margin:0 0 10px">احفظ الكود الجديد الآن. لن يظهر مرة أخرى داخل التطبيق.</p>
+    <div class="code-box" id="newCodeBox" dir="ltr">${esc(n1)}</div>
+    <button class="btn btn-block" style="margin:10px 0 14px" data-act="copy-code">نسخ الكود</button>
+    <p class="muted small" style="margin:0">الأجهزة التي عليها التطبيق بالفعل تبقى تعمل كما هي. أي جهاز جديد أو أي جهاز يتم تسجيل خروجه سيحتاج هذا الكود.</p>`);
+}
+
+/* ============================================================
    PRINT SHEET (A4)
    ============================================================ */
-function buildPrintSheet(s) {
-  const rows = s.consumed.filter((c) => c.qty > 0);
-  const facts = [
+function surgeryFacts(s, forDay) {
+  const all = [
     ['اسم المريض', s.patientName || '—'],
     ['السن', s.age === '' || s.age == null ? '—' : String(s.age)],
     ['نوع الإصابة', s.injuryType || '—'],
@@ -1183,7 +1288,11 @@ function buildPrintSheet(s) {
     ['الأطباء', s.surgeons.length ? s.surgeons.join('، ') : '—'],
     ['التمريض', s.nurses.length ? s.nurses.join('، ') : '—']
   ];
+  return forDay ? all.filter((f) => f[0] !== 'التاريخ' && f[0] !== 'اليوم' && f[0] !== 'اسم المريض') : all;
+}
 
+function consumablesTable(s) {
+  const rows = s.consumed.filter((c) => c.qty > 0);
   const rowsHTML = rows.map((c, i) => {
     const it = findItem(c.itemId);
     const variant = c.variantId && it ? (it.variants.find((v) => v.id === c.variantId) || {}).name : '';
@@ -1196,7 +1305,7 @@ function buildPrintSheet(s) {
     </tr>`;
   }).join('');
 
-  const table = rows.length
+  return rows.length
     ? `<table class="ps-table">
         <thead><tr>
           <th class="ps-num">#</th><th>الصنف</th><th>النوع</th><th>الوحدة</th><th class="ps-qty">الكمية</th>
@@ -1210,7 +1319,11 @@ function buildPrintSheet(s) {
         </tbody>
       </table>`
     : `<p class="ps-empty">لم تُسجَّل مستهلكات لهذه العملية.</p>`;
+}
 
+function buildPrintSheet(s) {
+  const facts = surgeryFacts(s, false);
+  const table = consumablesTable(s);
   const now = new Intl.DateTimeFormat(LOCALE, {
     day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit'
   }).format(new Date());
@@ -1230,6 +1343,86 @@ function buildPrintSheet(s) {
     <h2 class="ps-h2">المستهلكات</h2>
     ${table}
     <footer class="ps-foot">سجل العمليات · تم إنشاء هذه الورقة في ${esc(now)}</footer>`;
+}
+
+function buildDayPrint(dateISO) {
+  const list = visibleSurgeries()
+    .filter((s) => s.date === dateISO)
+    .sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
+  if (!list.length) { toast('لا توجد عمليات في هذا اليوم'); return false; }
+
+  const dayPieces = list.reduce((n, s) => n + totalPieces(s), 0);
+  const agg = new Map();
+  list.forEach((s) => s.consumed.filter((c) => c.qty > 0).forEach((c) => {
+    const k = c.itemId + '|' + (c.variantId || '');
+    const cur = agg.get(k) || { itemId: c.itemId, variantId: c.variantId || null, qty: 0 };
+    cur.qty += c.qty;
+    agg.set(k, cur);
+  }));
+  const aggRows = [...agg.values()].sort((a, b) =>
+    itemLabel(a.itemId, a.variantId).localeCompare(itemLabel(b.itemId, b.variantId), 'ar'));
+
+  const sections = list.map((s, i) => `
+    <section class="ps-section">
+      <div class="ps-section-head">
+        <span class="ps-idx">${i + 1}</span>
+        <h2>${esc(s.patientName) || 'بدون اسم'}</h2>
+        <span class="ps-when">${[s.time ? timeLabel(s.time) : '', s.surgeryType ? esc(s.surgeryType) : ''].filter(Boolean).join(' · ')}</span>
+      </div>
+      <dl class="ps-facts ps-facts-tight">
+        ${surgeryFacts(s, true).map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}
+      </dl>
+      ${consumablesTable(s)}
+    </section>`).join('');
+
+  const grandRows = aggRows.map((c, i) => {
+    const it = findItem(c.itemId);
+    const v = c.variantId && it ? (it.variants.find((x) => x.id === c.variantId) || {}).name : '';
+    return `<tr>
+      <td class="ps-num">${i + 1}</td>
+      <td>${esc(it ? it.name : 'عنصر محذوف')}</td>
+      <td>${v ? esc(v) : '—'}</td>
+      <td>${esc(it && it.unit ? it.unit : '—')}</td>
+      <td class="ps-qty">${c.qty}</td>
+    </tr>`;
+  }).join('');
+
+  const grand = `<section class="ps-section ps-grand">
+      <h2 class="ps-h2">إجمالي اليوم</h2>
+      <table class="ps-table">
+        <thead><tr>
+          <th class="ps-num">#</th><th>الصنف</th><th>النوع</th><th>الوحدة</th><th class="ps-qty">الإجمالي</th>
+        </tr></thead>
+        <tbody>
+          ${grandRows}
+          <tr class="ps-total-row">
+            <td colspan="4">الإجمالي — ${itemsLabel(aggRows.length)} · ${piecesLabel(dayPieces)}</td>
+            <td class="ps-qty">${dayPieces}</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>`;
+
+  const now = new Intl.DateTimeFormat(LOCALE, {
+    day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit'
+  }).format(new Date());
+
+  const countLabel = arPlural(list.length, 'عملية واحدة', 'عمليتان', list.length + ' عمليات', list.length + ' عملية');
+
+  document.getElementById('print-sheet').innerHTML = `
+    <header class="ps-head">
+      <div class="ps-brand">سجل العمليات</div>
+      <h1 class="ps-title">${weekdayOf(dateISO)} ${dateLabel(dateISO)}</h1>
+      <div class="ps-sub">${countLabel} · ${itemsLabel(aggRows.length)} · ${piecesLabel(dayPieces)}</div>
+      <div class="ps-meta">تم إنشاء هذه الورقة في ${esc(now)}</div>
+    </header>
+    ${sections}
+    ${grand}`;
+  return true;
+}
+
+function printDay(dateISO) {
+  if (buildDayPrint(dateISO)) window.print();
 }
 
 function printSurgery(id) {
@@ -1326,6 +1519,32 @@ document.addEventListener('click', (e) => {
     case 'print':
       printSurgery(currentSurgeryId);
       break;
+    case 'print-day':
+      printDay(el.dataset.date);
+      break;
+    case 'open-code':
+      openCodeSheet();
+      break;
+    case 'save-code':
+      saveNewCode();
+      break;
+    case 'copy-code': {
+      const box = document.getElementById('newCodeBox');
+      const txt = box ? box.textContent.trim() : '';
+      if (!txt) break;
+      const done = () => toast('تم نسخ الكود');
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(done).catch(() => toast('انسخ الكود يدويًا'));
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = txt;
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); done(); } catch (e) { toast('انسخ الكود يدويًا'); }
+        ta.remove();
+      }
+      break;
+    }
     case 'sign-in':
       signInWithCode(document.getElementById('gateCode') ? document.getElementById('gateCode').value : '');
       break;

@@ -797,3 +797,51 @@ input:focus, select:focus, textarea:focus {
   font-size: 14px;
   font-weight: 600;
 }
+
+/* ---------- day groups in the history ---------- */
+.day-head { display: flex; align-items: center; gap: 10px; margin: 14px 2px 8px; }
+.day-info { flex: 1; display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.day-name { font-size: 14px; font-weight: 700; }
+.day-date { font-size: 13px; color: var(--muted); }
+.day-head .btn-sm { min-height: 38px; padding: 6px 12px; font-size: 13.5px; }
+
+/* ---------- day print sheet ---------- */
+@media print {
+  .ps-section { break-inside: auto; margin-bottom: 6mm; }
+  .ps-section-head {
+    display: flex;
+    align-items: baseline;
+    gap: 2mm;
+    border-bottom: .8pt solid #8a8a8a;
+    padding-bottom: 1.2mm;
+    margin-bottom: 2.5mm;
+    break-after: avoid;
+    break-inside: avoid;
+  }
+  .ps-section-head h2 { font-size: 12.5pt; margin: 0; }
+  .ps-idx { font-size: 10pt; font-weight: 700; color: #555; }
+  .ps-when { font-size: 9.5pt; color: #444; margin-inline-start: auto; }
+  .ps-facts-tight { gap: 1.2mm 8mm; margin-bottom: 2.5mm; break-inside: avoid; }
+  .ps-grand { break-inside: avoid; margin-top: 5mm; padding-top: 3mm; border-top: 1.2pt solid #000; }
+  .ps-grand .ps-h2 { margin-bottom: 2mm; }
+  .ps-foot { break-before: avoid; page-break-before: avoid; }
+}
+
+@media print {
+  .ps-meta { font-size: 8.5pt; color: #666; margin-top: 1.5mm; }
+}
+
+/* ---------- new access code reveal ---------- */
+.code-box {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: .06em;
+  text-align: center;
+  padding: 14px 12px;
+  border: 1.5px dashed var(--primary);
+  border-radius: 14px;
+  background: var(--primary-soft);
+  color: var(--primary-dark);
+  word-break: break-all;
+}
