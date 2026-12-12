@@ -752,3 +752,48 @@ input:focus, select:focus, textarea:focus {
     break-inside: avoid;
   }
 }
+
+/* ---------- sign-in gate ---------- */
+.gate {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 18px calc(24px + env(safe-area-inset-bottom));
+  background: linear-gradient(180deg, #e9f3f1 0%, var(--bg) 55%);
+}
+
+.gate-card {
+  width: 100%;
+  max-width: 420px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  padding: 26px 20px 22px;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, .08);
+}
+
+.gate-logo {
+  width: 64px;
+  height: 64px;
+  margin: 0 auto 14px;
+  border-radius: 18px;
+  background: var(--primary);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gate-card h1 { font-size: 22px; text-align: center; margin: 0 0 8px; }
+
+.gate-sub { text-align: center; color: var(--muted); font-size: 14px; margin: 0 0 18px; }
+
+.gate-err {
+  min-height: 20px;
+  margin: 10px 0 6px;
+  text-align: center;
+  color: var(--danger);
+  font-size: 14px;
+  font-weight: 600;
+}

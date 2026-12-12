@@ -8,6 +8,22 @@
 const DB_KEY = 'otlog.db.v1';
 const LOCALE = 'ar-EG-u-nu-latn';
 
+/* ---- cloud sync (Firebase, shared account) ---- */
+const FB_CONFIG = {
+  apiKey: 'AIzaSyC3jrdF4Rqa1yEXPz8A8PE9AD9Hb09Q6lw',
+  authDomain: 'amaliyat.firebaseapp.com',
+  projectId: 'amaliyat',
+  storageBucket: 'amaliyat.firebasestorage.app',
+  messagingSenderId: '74520133571',
+  appId: '1:74520133571:web:502bc85f925ce261348776'
+};
+const SHARED_EMAIL = 'shared@amaliyat.invalid';
+const CLINIC = 'main';
+
+let fbAuth = null, fbDb = null, syncUser = null, syncState = 'off', persistReady = null;
+let unsubs = [];
+let gateBusy = false;
+
 const uid = (p) => p + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const pad = (n) => String(n).padStart(2, '0');
 
@@ -19,11 +35,13 @@ function esc(s) {
 
 /* ---------------- seed ---------------- */
 function seedDB() {
+  const slug = (t) => 'it_' + String(t).replace(/\s+/g, '_').replace(/[^\w\u0600-\u06FF_]/g, '').slice(0, 24);
   const mk = (name, category, unit, variants) => ({
-    id: uid('it'), name, category, unit,
+    id: slug(name), name, category, unit,
     hasVariants: !!(variants && variants.length),
-    variants: (variants || []).map((v) => ({ id: uid('vr'), name: v })),
-    archived: false
+    variants: (variants || []).map((v) => ({ id: 'vr_' + slug(name) + '_' + slug(v), name: v })),
+    archived: false,
+    updatedAt: 1
   });
   return {
     version: 1,
@@ -146,7 +164,8 @@ function norm(s) {
 }
 
 /* ---------------- lookups ---------------- */
-const findSurgery = (id) => db.surgeries.find((s) => s.id === id);
+const findSurgery = (id) => db.surgeries.find((s) => s.id === id && !s.deleted);
+const visibleSurgeries = () => db.surgeries.filter((s) => !s.deleted && !isEmptySurgery(s));
 const findItem = (id) => db.items.find((i) => i.id === id);
 const activeItems = () => db.items.filter((i) => !i.archived);
 
@@ -178,6 +197,7 @@ function addQty(s, itemId, variantId, delta) {
   if (c.qty === 0) s.consumed = s.consumed.filter((x) => x !== c);
   s.updatedAt = Date.now();
   save();
+  pushSurgery(s);
 }
 
 function arPlural(n, one, two, few, many) {
@@ -201,7 +221,280 @@ function rememberName(kind, name) {
   const n = String(name || '').trim();
   if (!n) return;
   const list = db[kind];
-  if (!list.some((x) => norm(x) === norm(n))) list.push(n);
+  if (!list.some((x) => norm(x) === norm(n))) { list.push(n); pushPeople(); }
+}
+
+/* ============================================================
+   CLOUD SYNC
+   ============================================================ */
+const pushTimers = new Map();
+const MIGRATED_KEY = 'otlog.migrated.v1';
+
+function cloudSurgery(s) {
+  return {
+    id: s.id,
+    patientName: s.patientName || '',
+    age: s.age === '' || s.age == null ? '' : Number(s.age),
+    injuryType: s.injuryType || '',
+    surgeryType: s.surgeryType || '',
+    surgeons: s.surgeons || [],
+    nurses: s.nurses || [],
+    date: s.date || '',
+    time: s.time || '',
+    consumed: (s.consumed || []).map((c) => ({ itemId: c.itemId, variantId: c.variantId || null, qty: c.qty })),
+    createdAt: s.createdAt || Date.now(),
+    updatedAt: s.updatedAt || Date.now(),
+    deleted: !!s.deleted
+  };
+}
+
+function cloudItem(it) {
+  return {
+    id: it.id,
+    name: it.name || '',
+    category: it.category || '',
+    unit: it.unit || '',
+    hasVariants: !!it.hasVariants,
+    variants: (it.variants || []).map((v) => ({ id: v.id, name: v.name })),
+    archived: !!it.archived,
+    deleted: !!it.deleted,
+    updatedAt: it.updatedAt || Date.now()
+  };
+}
+
+function clinicRef() { return fbDb.collection('clinics').doc(CLINIC); }
+
+function syncLabel() {
+  if (syncState === 'nofb') return 'المزامنة غير متاحة في هذا المتصفح.';
+  if (!syncUser) return 'لم يتم الدخول.';
+  if (navigator.onLine === false) return 'بدون اتصال — كل ما تسجله محفوظ على الجهاز وسيُرفع تلقائيًا عند عودة الشبكة.';
+  if (syncState === 'error') return 'تعذّر الوصول للسحابة الآن — البيانات محفوظة على الجهاز وسيُعاد المحاولة تلقائيًا.';
+  return 'البيانات محفوظة على هذا الجهاز وعلى السحابة ✓';
+}
+
+function onSyncErr(e) {
+  console.warn('sync', e && e.code, e && e.message);
+  if (e && (e.code === 'permission-denied' || e.code === 'unavailable')) {
+    syncState = 'error';
+    if (parseRoute().view === 'library') render();
+  }
+}
+
+function pushSurgery(s) {
+  if (!syncUser || !fbDb) return;
+  if (isEmptySurgery(s) && !s.deleted) return;
+  const key = 'surgery:' + s.id;
+  clearTimeout(pushTimers.get(key));
+  pushTimers.set(key, setTimeout(() => {
+    pushTimers.delete(key);
+    clinicRef().collection('surgeries').doc(s.id).set(cloudSurgery(s)).catch(onSyncErr);
+  }, 450));
+}
+
+function pushItem(it) {
+  if (!syncUser || !fbDb) return;
+  const key = 'item:' + it.id;
+  clearTimeout(pushTimers.get(key));
+  pushTimers.set(key, setTimeout(() => {
+    pushTimers.delete(key);
+    clinicRef().collection('items').doc(it.id).set(cloudItem(it)).catch(onSyncErr);
+  }, 450));
+}
+
+let peopleTimer = null;
+function pushPeople() {
+  if (!syncUser || !fbDb) return;
+  clearTimeout(peopleTimer);
+  peopleTimer = setTimeout(() => {
+    clinicRef().collection('meta').doc('people')
+      .set({ surgeons: db.surgeons, nurses: db.nurses, updatedAt: Date.now() }, { merge: true })
+      .catch(onSyncErr);
+  }, 450);
+}
+
+function softRender() {
+  const a = document.activeElement;
+  if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
+  render();
+}
+
+function applySurgeryChanges(snap) {
+  let changed = false;
+  snap.docChanges().forEach((ch) => {
+    const id = ch.doc.id;
+    const d = ch.doc.data() || {};
+    const idx = db.surgeries.findIndex((x) => x.id === id);
+    if (ch.type === 'removed' || d.deleted) {
+      if (idx >= 0) { db.surgeries.splice(idx, 1); changed = true; }
+      return;
+    }
+    if (idx < 0) { db.surgeries.push(d); changed = true; }
+    else if ((d.updatedAt || 0) > (db.surgeries[idx].updatedAt || 0)) {
+      Object.assign(db.surgeries[idx], d);
+      changed = true;
+    }
+  });
+  if (changed) { flush(); softRender(); }
+}
+
+function applyItemChanges(snap) {
+  let changed = false;
+  snap.docChanges().forEach((ch) => {
+    const id = ch.doc.id;
+    const d = ch.doc.data() || {};
+    const idx = db.items.findIndex((x) => x.id === id);
+    if (ch.type === 'removed' || d.deleted) {
+      if (idx >= 0) { db.items.splice(idx, 1); changed = true; }
+      return;
+    }
+    if (idx < 0) { db.items.push(d); changed = true; }
+    else if ((d.updatedAt || 0) > (db.items[idx].updatedAt || 0)) {
+      Object.assign(db.items[idx], d);
+      changed = true;
+    }
+  });
+  if (changed) { flush(); softRender(); }
+}
+
+function applyPeople(snap) {
+  const d = snap.data() || {};
+  const union = (a, b) => {
+    const out = (a || []).slice();
+    (b || []).forEach((n) => { if (!out.some((x) => norm(x) === norm(n))) out.push(n); });
+    return out;
+  };
+  const sg = union(db.surgeons, d.surgeons);
+  const ns = union(db.nurses, d.nurses);
+  if (sg.length !== db.surgeons.length || ns.length !== db.nurses.length) {
+    db.surgeons = sg;
+    db.nurses = ns;
+    flush();
+    softRender();
+  }
+}
+
+function stopSync() {
+  unsubs.forEach((u) => { try { u(); } catch (e) {} });
+  unsubs = [];
+}
+
+async function migrateLocal() {
+  if (!syncUser || !fbDb) return;
+  if (localStorage.getItem(MIGRATED_KEY)) return;
+  try {
+    const c = clinicRef();
+    const [sSnap, iSnap] = await Promise.all([c.collection('surgeries').get(), c.collection('items').get()]);
+    const remoteS = new Map(sSnap.docs.map((d) => [d.id, d.data()]));
+    const remoteI = new Map(iSnap.docs.map((d) => [d.id, d.data()]));
+    const batch = fbDb.batch();
+    let n = 0;
+    db.surgeries.forEach((s) => {
+      if (isEmptySurgery(s)) return;
+      const r = remoteS.get(s.id);
+      if (!r || (s.updatedAt || 0) > (r.updatedAt || 0)) {
+        batch.set(c.collection('surgeries').doc(s.id), cloudSurgery(s));
+        n++;
+      }
+    });
+    db.items.forEach((it) => {
+      const r = remoteI.get(it.id);
+      if (!r || (it.updatedAt || 0) > (r.updatedAt || 0)) {
+        batch.set(c.collection('items').doc(it.id), cloudItem(it));
+        n++;
+      }
+    });
+    batch.set(c.collection('meta').doc('people'),
+      { surgeons: db.surgeons, nurses: db.nurses, updatedAt: Date.now() }, { merge: true });
+    await batch.commit();
+    localStorage.setItem(MIGRATED_KEY, String(Date.now()));
+    console.info('migrated records:', n);
+  } catch (e) { onSyncErr(e); }
+}
+
+async function startSync() {
+  if (!syncUser || !fbDb) return;
+  try { await persistReady; } catch (e) {}
+  stopSync();
+  const c = clinicRef();
+  unsubs.push(c.collection('surgeries').onSnapshot(applySurgeryChanges, onSyncErr));
+  unsubs.push(c.collection('items').onSnapshot(applyItemChanges, onSyncErr));
+  unsubs.push(c.collection('meta').doc('people').onSnapshot(applyPeople, onSyncErr));
+  await migrateLocal();
+  syncState = 'live';
+  softRender();
+}
+
+function initFirebase() {
+  if (!window.firebase) { syncState = 'nofb'; return; }
+  try {
+    firebase.initializeApp(FB_CONFIG);
+    fbAuth = firebase.auth();
+    fbAuth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(() => {});
+    fbDb = firebase.firestore();
+    persistReady = fbDb.enablePersistence({ synchronizeTabs: true }).catch((e) => {
+      console.warn('persistence', e && e.code);
+    });
+    fbAuth.onAuthStateChanged((u) => {
+      syncUser = u || null;
+      if (u) { syncState = 'live'; startSync(); }
+      else { syncState = 'off'; stopSync(); }
+      render();
+    });
+  } catch (e) {
+    console.warn('firebase init', e);
+    syncState = 'nofb';
+  }
+}
+
+async function signInWithCode(code) {
+  const clean = String(code || '').trim().toUpperCase().replace(/\s+/g, '');
+  if (!clean) { gateError('اكتب كود الدخول'); return; }
+  if (!fbAuth) { gateError('المزامنة غير متاحة في هذا المتصفح.'); return; }
+  gateBusy = true;
+  renderGateMessage();
+  try {
+    await fbAuth.signInWithEmailAndPassword(SHARED_EMAIL, clean);
+  } catch (e) {
+    const c = (e && e.code) || '';
+    let msg = 'تعذّر الدخول. تحقق من الكود وحاول مرة أخرى.';
+    if (/wrong-password|invalid-credential|invalid-login|user-not-found/.test(c)) msg = 'الكود غير صحيح.';
+    else if (/network-request-failed|unavailable/.test(c)) msg = 'تحتاج اتصالًا بالإنترنت في أول مرة فقط.';
+    else if (/too-many-requests/.test(c)) msg = 'محاولات كثيرة. انتظر دقيقة ثم حاول.';
+    gateError(msg);
+  }
+}
+
+function gateError(msg) {
+  gateBusy = false;
+  const el = document.getElementById('gateErr');
+  if (el) el.textContent = msg;
+  renderGateMessage();
+}
+
+function renderGateMessage() {
+  const btn = document.getElementById('gateBtn');
+  if (btn) {
+    btn.disabled = gateBusy;
+    btn.textContent = gateBusy ? 'جارٍ الدخول…' : 'دخول';
+  }
+}
+
+function viewGate() {
+  return `
+  <main class="gate">
+    <div class="gate-card">
+      <div class="gate-logo">${ICON.cross}</div>
+      <h1>سجل العمليات</h1>
+      <p class="gate-sub">اكتب كود الدخول مرة واحدة على هذا الجهاز. بعدها يفتح التطبيق مباشرة ويعمل بدون إنترنت.</p>
+      <label class="field"><span>كود الدخول</span>
+        <input id="gateCode" type="text" inputmode="text" autocomplete="off" autocapitalize="characters"
+          spellcheck="false" placeholder="— — —" dir="ltr" style="text-align:center;letter-spacing:.08em">
+      </label>
+      <button class="btn btn-primary btn-lg btn-block" id="gateBtn" data-act="sign-in">دخول</button>
+      <p class="gate-err" id="gateErr" role="alert"></p>
+      <p class="muted small" style="text-align:center">يحتاج إنترنت في أول مرة فقط.</p>
+    </div>
+  </main>`;
 }
 
 /* ---------------- ui state ---------------- */
@@ -259,6 +552,7 @@ const ICON = {
   history: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
   library: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="7" height="7" rx="1.6"/><rect x="13.5" y="4" width="7" height="7" rx="1.6"/><rect x="3.5" y="13" width="7" height="7" rx="1.6"/><rect x="13.5" y="13" width="7" height="7" rx="1.6"/></svg>',
   plus: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  cross: '<svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 4v16M4 12h16"/></svg>',
   print: '<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9V4h10v5"/><rect x="3.5" y="9" width="17" height="7" rx="2"/><path d="M7 14h10v6H7z"/></svg>'
 };
 
@@ -273,6 +567,13 @@ function render() {
       flush();
     }
     currentSurgeryId = null;
+  }
+
+  if (!syncUser) {
+    app.className = 'no-nav';
+    app.innerHTML = viewGate();
+    renderGateMessage();
+    return;
   }
 
   let html = '';
@@ -322,7 +623,7 @@ function surgeryRow(s) {
 
 function homeListHTML() {
   const q = norm(ui.homeQuery);
-  let list = db.surgeries.filter((s) => !isEmptySurgery(s));
+  let list = visibleSurgeries();
   if (q) {
     list = list.filter((s) =>
       norm(s.patientName).includes(q) || norm(s.surgeryType).includes(q) ||
@@ -338,7 +639,7 @@ function homeListHTML() {
 }
 
 function viewHome() {
-  const count = db.surgeries.filter((s) => !isEmptySurgery(s)).length;
+  const count = visibleSurgeries().length;
   return `
   <header class="topbar">
     <div class="topbar-in">
@@ -575,7 +876,7 @@ function refreshItemUI(itemId) {
    HISTORY
    ============================================================ */
 function historyList() {
-  let list = db.surgeries.filter((s) => !isEmptySurgery(s));
+  let list = visibleSurgeries();
   if (ui.histType) list = list.filter((s) => norm(s.surgeryType) === norm(ui.histType));
   if (ui.histSurgeon) list = list.filter((s) => s.surgeons.some((n) => norm(n) === norm(ui.histSurgeon)));
   if (ui.histMonth) list = list.filter((s) => monthKey(s.date) === ui.histMonth);
@@ -709,6 +1010,13 @@ function viewLibrary() {
     </div>
 
     ${tab === 'items' ? `<div class="list">${libItemsHTML()}</div>` : libPeopleHTML(tab)}
+
+    <h2 class="sec-title">الحساب والمزامنة</h2>
+    <div class="card">
+      <p class="small" style="margin:0 0 12px" id="syncLine">${syncLabel()}</p>
+      <p class="muted small" style="margin:0 0 12px">البيانات تُرفع تلقائيًا إلى حسابكما المشترك، وتظهر على أي جهاز بعد كتابة كود الدخول مرة واحدة.</p>
+      <button class="btn btn-block" data-act="sign-out">تسجيل الخروج من هذا الجهاز</button>
+    </div>
 
     <h2 class="sec-title">النسخ الاحتياطي</h2>
     <div class="card">
@@ -1018,6 +1326,14 @@ document.addEventListener('click', (e) => {
     case 'print':
       printSurgery(currentSurgeryId);
       break;
+    case 'sign-in':
+      signInWithCode(document.getElementById('gateCode') ? document.getElementById('gateCode').value : '');
+      break;
+    case 'sign-out':
+      if (confirm('تسجيل الخروج؟ البيانات تبقى محفوظة على السحابة وتحتاج كود الدخول مرة أخرى.')) {
+        if (fbAuth) fbAuth.signOut();
+      }
+      break;
     case 'finish-surgery':
       finishSurgery();
       break;
@@ -1025,6 +1341,9 @@ document.addEventListener('click', (e) => {
       const s = findSurgery(currentSurgeryId);
       if (!s) break;
       if (!confirm('حذف هذه العملية نهائيًا؟')) break;
+      s.deleted = true;
+      s.updatedAt = Date.now();
+      pushSurgery(s);
       db.surgeries = db.surgeries.filter((x) => x.id !== s.id);
       flush();
       currentSurgeryId = null;
@@ -1086,6 +1405,7 @@ document.addEventListener('click', (e) => {
       else s[kind].push(name);
       s.updatedAt = Date.now();
       save();
+      pushSurgery(s);
       el.classList.toggle('on');
       break;
     }
@@ -1100,6 +1420,8 @@ document.addEventListener('click', (e) => {
       rememberName(kind, name);
       s.updatedAt = Date.now();
       flush();
+      pushSurgery(s);
+      pushPeople();
       if (inp) inp.value = '';
       openPeopleSheet(kind);
       break;
@@ -1112,6 +1434,7 @@ document.addEventListener('click', (e) => {
       s[kind] = s[kind].filter((n) => norm(n) !== norm(name));
       s.updatedAt = Date.now();
       save();
+      pushSurgery(s);
       render();
       break;
     }
@@ -1152,12 +1475,14 @@ document.addEventListener('click', (e) => {
       if (!it.name.trim()) { toast('اكتب اسم الصنف'); const n = document.getElementById('itName'); if (n) n.focus(); break; }
       it.variants = it.variants.filter((v) => v.name.trim());
       it.hasVariants = it.hasVariants && it.variants.length > 0;
+      it.updatedAt = Date.now();
       if (sheet.isNew) db.items.push(it);
       else {
         const idx = db.items.findIndex((x) => x.id === it.id);
         if (idx >= 0) db.items[idx] = it;
       }
       flush();
+      pushItem(it);
       closeSheet();
       toast('تم حفظ الصنف');
       render();
@@ -1168,7 +1493,9 @@ document.addEventListener('click', (e) => {
       if (!it) break;
       if (it.archived) {
         it.archived = false;
+        it.updatedAt = Date.now();
         flush();
+        pushItem(it);
         closeSheet();
         render();
         toast('تمت استعادة الصنف');
@@ -1177,12 +1504,17 @@ document.addEventListener('click', (e) => {
       const used = db.surgeries.some((s) => s.consumed.some((c) => c.itemId === it.id));
       if (used) {
         it.archived = true;
+        it.updatedAt = Date.now();
         flush();
+        pushItem(it);
         closeSheet();
         render();
         toast('تمت أرشفة الصنف (مستخدم في عمليات سابقة)');
       } else {
         if (!confirm('حذف «' + it.name + '» نهائيًا؟')) break;
+        it.deleted = true;
+        it.updatedAt = Date.now();
+        pushItem(it);
         db.items = db.items.filter((x) => x.id !== it.id);
         flush();
         closeSheet();
@@ -1199,6 +1531,7 @@ document.addEventListener('click', (e) => {
       if (db[kind].some((n) => norm(n) === norm(name))) { toast('الاسم موجود بالفعل'); break; }
       db[kind].push(name);
       flush();
+      pushPeople();
       render();
       toast('تمت الإضافة');
       break;
@@ -1209,6 +1542,7 @@ document.addEventListener('click', (e) => {
       if (!confirm('حذف «' + name + '» من القائمة؟\nالعمليات القديمة لن تتأثر.')) break;
       db[kind] = db[kind].filter((n) => norm(n) !== norm(name));
       flush();
+      pushPeople();
       render();
       break;
     }
@@ -1262,6 +1596,7 @@ document.addEventListener('input', (e) => {
     s[f] = f === 'age' ? (t.value === '' ? '' : Number(t.value)) : t.value;
     s.updatedAt = Date.now();
     save();
+    pushSurgery(s);
     if (f === 'patientName') {
       const h = document.getElementById('surgeryTitle');
       if (h) h.textContent = t.value.trim() || 'عملية جديدة';
@@ -1289,6 +1624,11 @@ document.addEventListener('change', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target && e.target.id === 'gateCode') {
+    e.preventDefault();
+    signInWithCode(e.target.value);
+    return;
+  }
   if ((e.key === 'Enter' || e.key === ' ') && e.target.classList && e.target.classList.contains('tile')) {
     e.preventDefault();
     e.target.click();
@@ -1310,7 +1650,16 @@ window.addEventListener('beforeinstallprompt', (e) => {
 /* ---------------- boot ---------------- */
 db = loadDB();
 if (!location.hash) location.replace('#/home');
+initFirebase();
 render();
+
+window.addEventListener('online', () => {
+  if (syncUser) { syncState = 'live'; softRender(); }
+  if (parseRoute().view === 'library') render();
+});
+window.addEventListener('offline', () => {
+  if (parseRoute().view === 'library') render();
+});
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
