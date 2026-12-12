@@ -1,5 +1,5 @@
 'use strict';
-const CACHE = 'otlog-v6';
+const CACHE = 'otlog-v7';
 const CDN = [
   'https://www.gstatic.com/firebasejs/10.12.5/firebase-app-compat.js',
   'https://www.gstatic.com/firebasejs/10.12.5/firebase-auth-compat.js',
@@ -39,14 +39,21 @@ self.addEventListener('fetch', (e) => {
   const isCdn = CDN.indexOf(url.href) !== -1;
   if (!sameOrigin && !isCdn) return;
 
+  const network = () => fetch(req).then((res) => {
+    const copy = res.clone();
+    caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
+    return res;
+  });
+
   e.respondWith(
     caches.match(req, { ignoreSearch: true }).then((hit) => {
-      if (hit) return hit;
-      return fetch(req).then((res) => {
-        const copy = res.clone();
-        caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
-        return res;
-      }).catch(() => {
+      if (hit) {
+        // serve the cached copy now, refresh it in the background so a stale
+        // cache heals itself on the next load
+        network().catch(() => {});
+        return hit;
+      }
+      return network().catch(() => {
         if (req.mode === 'navigate') return caches.match('./index.html');
         return new Response('', { status: 504, statusText: 'offline' });
       });
