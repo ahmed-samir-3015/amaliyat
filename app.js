@@ -180,6 +180,17 @@ function addQty(s, itemId, variantId, delta) {
   save();
 }
 
+function arPlural(n, one, two, few, many) {
+  const abs = Math.abs(n);
+  if (abs === 1) return one;
+  if (abs === 2) return two;
+  const v = abs % 100;
+  if (v >= 3 && v <= 10) return few;
+  return many;
+}
+function itemsLabel(n) { return arPlural(n, 'صنف واحد', 'صنفان', n + ' أصناف', n + ' صنفًا'); }
+function piecesLabel(n) { return arPlural(n, 'قطعة واحدة', 'قطعتان', n + ' قطع', n + ' قطعة'); }
+
 function isEmptySurgery(s) {
   return !s.patientName.trim() && !String(s.age || '').trim() && !s.injuryType.trim() &&
     !s.surgeryType.trim() && s.surgeons.length === 0 && s.nurses.length === 0 &&
@@ -247,7 +258,8 @@ const ICON = {
   home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V20h13V9.5"/></svg>',
   history: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
   library: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="7" height="7" rx="1.6"/><rect x="13.5" y="4" width="7" height="7" rx="1.6"/><rect x="3.5" y="13" width="7" height="7" rx="1.6"/><rect x="13.5" y="13" width="7" height="7" rx="1.6"/></svg>',
-  plus: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>'
+  plus: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  print: '<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9V4h10v5"/><rect x="3.5" y="9" width="17" height="7" rx="2"/><path d="M7 14h10v6H7z"/></svg>'
 };
 
 /* ---------------- render root ---------------- */
@@ -444,6 +456,7 @@ function viewSurgery(id) {
     ${peopleCard('nurses', s)}
     ${consumedCard(s)}
 
+    <button class="btn btn-lg btn-block" style="margin-bottom:10px" data-act="print">${ICON.print} طباعة / PDF</button>
     <button class="btn btn-lg btn-block" style="margin-bottom:12px" data-act="finish-surgery">إنهاء والعودة للرئيسية</button>
     <button class="btn btn-block btn-danger" style="margin-bottom:28px" data-act="delete-surgery">حذف العملية</button>
   </main>`;
@@ -515,7 +528,7 @@ function viewItems(id) {
     <div class="grid" id="grid">${gridHTML()}</div>
   </main>
   <div class="actionbar">
-    <button class="btn btn-primary btn-lg" data-act="back-to-surgery">تم · ${totalPieces(s)} قطعة</button>
+    <button class="btn btn-primary btn-lg" data-act="back-to-surgery">تم · ${piecesLabel(totalPieces(s))}</button>
   </div>`;
 }
 
@@ -555,7 +568,7 @@ function refreshItemUI(itemId) {
   const total = document.getElementById('gridTotal');
   if (total) total.textContent = totalPieces(s);
   const bar = document.querySelector('.actionbar .btn');
-  if (bar) bar.textContent = 'تم · ' + totalPieces(s) + ' قطعة';
+  if (bar) bar.textContent = 'تم · ' + piecesLabel(totalPieces(s));
 }
 
 /* ============================================================
@@ -847,6 +860,78 @@ function readItemEditor() {
 }
 
 /* ============================================================
+   PRINT SHEET (A4)
+   ============================================================ */
+function buildPrintSheet(s) {
+  const rows = s.consumed.filter((c) => c.qty > 0);
+  const facts = [
+    ['اسم المريض', s.patientName || '—'],
+    ['السن', s.age === '' || s.age == null ? '—' : String(s.age)],
+    ['نوع الإصابة', s.injuryType || '—'],
+    ['نوع العملية', s.surgeryType || '—'],
+    ['التاريخ', dateLabel(s.date)],
+    ['اليوم', weekdayOf(s.date)],
+    ['الوقت', s.time ? timeLabel(s.time) : '—'],
+    ['الأطباء', s.surgeons.length ? s.surgeons.join('، ') : '—'],
+    ['التمريض', s.nurses.length ? s.nurses.join('، ') : '—']
+  ];
+
+  const rowsHTML = rows.map((c, i) => {
+    const it = findItem(c.itemId);
+    const variant = c.variantId && it ? (it.variants.find((v) => v.id === c.variantId) || {}).name : '';
+    return `<tr>
+      <td class="ps-num">${i + 1}</td>
+      <td>${esc(it ? it.name : 'عنصر محذوف')}</td>
+      <td>${variant ? esc(variant) : '—'}</td>
+      <td>${esc(it && it.unit ? it.unit : '—')}</td>
+      <td class="ps-qty">${c.qty}</td>
+    </tr>`;
+  }).join('');
+
+  const table = rows.length
+    ? `<table class="ps-table">
+        <thead><tr>
+          <th class="ps-num">#</th><th>الصنف</th><th>النوع</th><th>الوحدة</th><th class="ps-qty">الكمية</th>
+        </tr></thead>
+        <tbody>
+          ${rowsHTML}
+          <tr class="ps-total-row">
+            <td colspan="4">الإجمالي — ${itemsLabel(rows.length)} · ${piecesLabel(totalPieces(s))}</td>
+            <td class="ps-qty">${totalPieces(s)}</td>
+          </tr>
+        </tbody>
+      </table>`
+    : `<p class="ps-empty">لم تُسجَّل مستهلكات لهذه العملية.</p>`;
+
+  const now = new Intl.DateTimeFormat(LOCALE, {
+    day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit'
+  }).format(new Date());
+
+  const sub = [s.surgeryType, weekdayOf(s.date) + ' ' + dateLabel(s.date), s.time ? timeLabel(s.time) : '']
+    .filter(Boolean).join(' · ');
+
+  document.getElementById('print-sheet').innerHTML = `
+    <header class="ps-head">
+      <div class="ps-brand">سجل العمليات</div>
+      <h1 class="ps-title">${esc(s.patientName) || 'بدون اسم'}</h1>
+      <div class="ps-sub">${esc(sub)}</div>
+    </header>
+    <dl class="ps-facts">
+      ${facts.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}
+    </dl>
+    <h2 class="ps-h2">المستهلكات</h2>
+    ${table}
+    <footer class="ps-foot">سجل العمليات · تم إنشاء هذه الورقة في ${esc(now)}</footer>`;
+}
+
+function printSurgery(id) {
+  const s = findSurgery(id);
+  if (!s) return;
+  buildPrintSheet(s);
+  window.print();
+}
+
+/* ============================================================
    ACTIONS
    ============================================================ */
 function newSurgery() {
@@ -929,6 +1014,9 @@ document.addEventListener('click', (e) => {
       break;
     case 'back-to-surgery':
       go('#/surgery/' + currentSurgeryId);
+      break;
+    case 'print':
+      printSurgery(currentSurgeryId);
       break;
     case 'finish-surgery':
       finishSurgery();
@@ -1207,6 +1295,10 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+window.addEventListener('afterprint', () => {
+  const el = document.getElementById('print-sheet');
+  if (el) el.innerHTML = '';
+});
 window.addEventListener('hashchange', render);
 window.addEventListener('beforeunload', flush);
 window.addEventListener('beforeinstallprompt', (e) => {

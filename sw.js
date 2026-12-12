@@ -1,5 +1,5 @@
 'use strict';
-const CACHE = 'otlog-v2';
+const CACHE = 'otlog-v3';
 const ASSETS = [
   './',
   './index.html',
